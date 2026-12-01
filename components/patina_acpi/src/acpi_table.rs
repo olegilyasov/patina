@@ -83,7 +83,10 @@ impl AcpiFadt {
         self.inner.x_firmware_ctrl = address;
     }
 
+    /// Sets X_DSDT, and sets the legacy 32-bit DSDT field to the same address when it is below 4GB (otherwise 0).
+    /// This keeps DSDT field from pointing to a stale DSDT.
     pub(crate) fn set_x_dsdt(&mut self, address: u64) {
+        self.inner._dsdt = if address < SIZE_4GB as u64 { address as u32 } else { 0 };
         self.inner.x_dsdt = address;
     }
 }

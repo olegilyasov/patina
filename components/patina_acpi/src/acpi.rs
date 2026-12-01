@@ -428,7 +428,7 @@ impl StandardAcpiProvider {
         // If the DSDT is already installed, update the FACP's x_dsdt field.
         // If not, it will be updated when the DSDT is installed.
         if let Some(dsdt) = self.acpi_tables.checked_lock()?.get(&Self::DSDT_KEY) {
-            fadt.inner.x_dsdt = dsdt.as_ptr() as u64;
+            fadt.set_x_dsdt(dsdt.as_ptr() as u64);
         }
 
         // The FADT is stored in the XSDT like a normal table. Add the FADT to the XSDT.
@@ -474,7 +474,7 @@ impl StandardAcpiProvider {
             let dsdt_addr = dsdt_info.as_ptr() as u64;
             log::trace!("Updating FADT with DSDT address: 0x{dsdt_addr:016X}");
             // SAFETY: The struct maintains an invariant mapping between the FADT and `Self::FADT_KEY`.
-            unsafe { facp.as_mut::<AcpiFadt>() }.inner.x_dsdt = dsdt_addr;
+            unsafe { facp.as_mut::<AcpiFadt>() }.set_x_dsdt(dsdt_addr);
             facp.update_checksum()?;
         }
 
@@ -1180,7 +1180,9 @@ mod tests {
             },
         };
         let fadt_header = AcpiTableHeader { signature: signature::FACP, length: 244, ..Default::default() };
-        let fadt_info = AcpiFadt { header: fadt_header, ..Default::default() };
+        let mut fadt_info = AcpiFadt { header: fadt_header, ..Default::default() };
+        // Simulate a producer-supplied FADT whose legacy 32-bit DSDT field points to a stale DSDT.
+        fadt_info.inner._dsdt = 0xDEAD_0000;
         // Install the FADT first.
         // SAFETY: The constructed table is a valid ACPI table.
         let fadt_key = provider
@@ -1195,12 +1197,14 @@ mod tests {
         assert!(res.is_ok());
         assert_eq!(provider.get_acpi_table(res.unwrap()).unwrap().signature(), signature::DSDT);
 
-        // Make sure DSDT was installed into FADT.
-        assert!({
-            let table = provider.get_acpi_table(fadt_key).unwrap();
-            // SAFETY: We know the table is an FADT (constructed above).
-            unsafe { table.as_ref::<AcpiFadt>() }.x_dsdt() != 0
-        });
+        // Make sure DSDT was installed into FADT, and the legacy 32-bit DSDT field is consistent with X_DSDT.
+        let table = provider.get_acpi_table(fadt_key).unwrap();
+        // SAFETY: We know the table is an FADT (constructed above).
+        let fadt = unsafe { table.as_ref::<AcpiFadt>() };
+        let x_dsdt = fadt.x_dsdt();
+        assert_ne!(x_dsdt, 0);
+        let expected_dsdt = if x_dsdt < SIZE_4GB as u64 { x_dsdt as u32 } else { 0 };
+        assert_eq!({ fadt.inner._dsdt }, expected_dsdt);
     }
 
     // Helper to create a dummy RSDP in tests.
